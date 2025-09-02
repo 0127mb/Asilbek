@@ -1,0 +1,322 @@
+<!doctype html>
+
+<html lang="uz">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ultra-Heavy JS GPU+CPU Stress Test — MAX AUTO</title>
+  <style>
+    :root{--bg:#0b0f14;--fg:#e6edf3;--muted:#91a4b7;--accent:#6ee7ff;--good:#6fffb0;--warn:#ffdf6e;--bad:#ff7a7a}
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,Segoe UI,Roboto,Inter,Arial}
+    header{padding:16px 20px;border-bottom:1px solid #1b2430;background:#0d131a;position:sticky;top:0;z-index:10}
+    h1{font-size:20px;margin:0 0 8px} .sub{color:var(--muted);font-size:13px}
+    main{padding:16px;display:grid;grid-template-columns:360px 1fr;gap:16px}
+    .panel{background:#0d131a;border:1px solid #1b2430;border-radius:14px;padding:14px}
+    label{display:block;margin:14px 0 6px;color:var(--muted);font-size:13px}
+    input[type=range]{width:100%}
+    .row{display:flex;gap:10px;align-items:center}
+    .btn{background:#111927;color:var(--fg);padding:10px 14px;border:1px solid #263041;border-radius:12px;cursor:pointer}
+    .btn:hover{filter:brightness(1.1)}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .stat{padding:10px;border:1px solid #1b2430;border-radius:10px;background:#0b1118}
+    .stat b{font-size:20px;display:block}
+    canvas{width:100%;height:100%;display:block;background:#000;border-radius:12px}
+    .small{font-size:12px;color:var(--muted)}
+    .chip{display:inline-block;padding:2px 8px;border:1px solid #1b2430;border-radius:999px;margin:2px;color:var(--muted)}
+    footer{padding:12px 16px;color:var(--muted)}
+    @media (max-width: 980px){ main{grid-template-columns:1fr} }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Ultra-Heavy JS Stress Test ⚙️🔥 (MAX & AUTO)</h1>
+    <div class="sub">WebGL2 GPU instancing + Multi-threaded (Web Workers) Mandelbrot CPU yuklama — MAX MODE avtomatik yoqilgan.</div>
+  </header>
+  <main>
+    <section class="panel" id="controls">
+      <div class="grid">
+        <div class="stat"><span class="small">CPU Yadro(lar)i</span><b id="cores">-</b><span class="small" id="coresHint"></span></div>
+        <div class="stat"><span class="small">GPU FPS</span><b id="fps">0</b><span class="small">maqsad: 60+</span></div>
+      </div>
+
+      <label>GPU instansiyalar soni (0.5M — 5M)</label>
+      <input id="gpuCount" type="range" min="500000" max="5000000" step="50000" value="5000000" />
+      <div class="row"><span class="chip"><span id="gpuCountLabel">5,000,000</span> ta instansiya</span><span class="small">(og'ir fragment bilan to'liq yuk)</span></div>
+
+      <label>CPU ishchilar (workers) (1 — max)</label>
+      <input id="cpuWorkers" type="range" min="1" max="32" step="1" />
+      <div class="row"><span class="chip"><span id="cpuWorkersLabel">-</span> ta worker</span><span class="small">(doimiy yuk)</span></div>
+
+      <label>CPU intensivlik (Iterations per pixel)</label>
+      <input id="cpuIter" type="range" min="200" max="60000" step="100" value="6000" />
+      <div class="row"><span class="chip"><span id="cpuIterLabel">6,000</span> iter/pix</span><span class="small">(yuqori — juda qattiq yuk)</span></div>
+
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="startBtn">Start</button>
+        <button class="btn" id="stopBtn">Stop</button>
+        <button class="btn" id="maxBtn">MAX MODE</button>
+      </div>
+
+      <div style="margin-top:12px" class="small">
+        <div>Diqqat: ushbu sahifa juda katta yuk beradi — tizimingiz sekinlashishi yoki brauzer hang bo'lishi mumkin.</div>
+        <div>MASLAHAT: Stop tugmasi ishlashini tekshiring va zarur bo'lsa Task Manager orqali jarayonni o'ldiring.</div>
+      </div>
+    </section>
+
+    <section class="panel" style="display:grid;grid-template-rows:1fr 200px;gap:12px;min-height:70vh">
+      <canvas id="glCanvas"></canvas>
+      <canvas id="cpuCanvas" height="180"></canvas>
+    </section>
+  </main>
+
+  <footer>
+    <span class="chip" id="glInfo">WebGL2: —</span>
+    <span class="chip" id="cpuInfo">CPU: —</span>
+    <span class="chip" id="timer">—</span>
+  </footer>
+
+<script>
+(function(){
+  const $ = (id)=>document.getElementById(id);
+  const fmt = (n)=>n.toLocaleString('en-US');
+
+  const cores = navigator.hardwareConcurrency || 4;
+  $('cores').textContent = cores+"x";
+  $('coresHint').textContent = '(aniqlangan yadro)';
+  $('cpuWorkers').max = Math.min(32, Math.max(1, cores));
+  $('cpuWorkers').value = Math.min(32, Math.max(1, cores));
+  $('cpuWorkersLabel').textContent = $('cpuWorkers').value;
+
+  const glCanvas = $('glCanvas');
+  const cpuCanvas = $('cpuCanvas');
+  const gl = glCanvas.getContext('webgl2', {antialias:false, powerPreference:'high-performance'});
+  const dpr = Math.min(2, window.devicePixelRatio||1);
+
+  let W=0,H=0; function resize(){
+    // make canvas large (full window * DPR) for heavier fragment load
+    W = Math.max(1200, Math.floor(window.innerWidth * dpr));
+    H = Math.max(800, Math.floor((window.innerHeight - 220) * dpr));
+    glCanvas.width=W; glCanvas.height=H;
+    if(gl) gl.viewport(0,0,W,H);
+    cpuCanvas.width = Math.floor(window.innerWidth * dpr);
+    cpuCanvas.height = Math.floor(180 * dpr);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // default to MAX
+  let angle = 0, last=performance.now(), fps=0;
+  let running=false, gpuCount=+$('gpuCount').value;
+
+  $('gpuCount').oninput = e=>{ gpuCount=+e.target.value; $('gpuCountLabel').textContent = fmt(gpuCount); };
+  $('cpuWorkers').oninput = e=>{ $('cpuWorkersLabel').textContent = e.target.value; };
+  $('cpuIter').oninput = e=>{ $('cpuIterLabel').textContent = fmt(+e.target.value); };
+
+  $('startBtn').onclick = ()=>start();
+  $('stopBtn').onclick = ()=>stop();
+  $('maxBtn').onclick = ()=>{ setMax(); start(); };
+
+  function setMax(){
+    $('gpuCount').value = +$('gpuCount').max;
+    $('gpuCount').dispatchEvent(new Event('input'));
+    $('cpuWorkers').value = Math.min(32, cores);
+    $('cpuWorkers').dispatchEvent(new Event('input'));
+    $('cpuIter').value = Math.min(60000, $('cpuIter').max);
+    $('cpuIter').dispatchEvent(new Event('input'));
+  }
+
+  // ====== GPU: WebGL2 instanced point sprites with heavy fragment shader ======
+  let prog, vao, countLoc, timeLoc, resLoc;
+  function createShader(type, src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s); if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+  function createProgram(vs, fs){ const p=gl.createProgram(); gl.attachShader(p, createShader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, createShader(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if(!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
+
+  const VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec4 dummy; // unused - we use gl_InstanceID
+uniform float uCount;  // total instances
+uniform vec2 uRes;
+uniform float uTime;
+
+float hash(float x){ return fract(sin(x*12.9898)*43758.5453); }
+
+void main(){
+  float i = float(gl_InstanceID);
+  float f = i / max(1.0, uCount);
+  float a = f*6.28318*100.0 + uTime*0.2;
+  float r = pow(fract(hash(i)*0.9+0.1), 0.35) * 0.95;
+  float x = cos(a)*r;
+  float y = sin(a)*r;
+  float jx = hash(i*3.1+uTime*0.01)*0.02; // bigger jitter
+  float jy = hash(i*7.7-uTime*0.02)*0.02;
+  vec2 p = vec2(x+jx, y+jy);
+  gl_Position = vec4(p, 0.0, 1.0);
+  gl_PointSize = 6.0; // bigger point -> more fragment work
+}
+`;
+
+  // heavy fragment shader: many sin/cos loops to stress GPU
+  const FS = `#version 300 es
+precision highp float;
+out vec4 o;
+uniform float uTime;
+void main(){
+  vec2 uv = gl_FragCoord.xy;
+  float v = 0.0;
+  // heavy compute: multiple iterations
+  for(int i=0;i<120;i++){
+    v += sin((uv.x+float(i))*0.0005 + uTime*0.02) * cos((uv.y+float(i))*0.0007 - uTime*0.015);
+    v += sin(float(i)*0.1234) * 0.0001;
+  }
+  v = fract(v*0.5);
+  o = vec4(vec3(v), 1.0);
+}
+`;
+
+  let idBuffer;
+  function initGL(){
+    if(!gl){ $('glInfo').textContent='WebGL2: yo\'q (mos kelmaydi)'; return; }
+    try{
+      prog=createProgram(VS, FS);
+      timeLoc=gl.getUniformLocation(prog,'uTime');
+      countLoc=gl.getUniformLocation(prog,'uCount');
+      resLoc=gl.getUniformLocation(prog,'uRes');
+
+      vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+      idBuffer=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,idBuffer);
+      const quad = new Float32Array([0,0,0,0]);
+      gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0,4,gl.FLOAT,false,0,0);
+      gl.bindVertexArray(null);
+      $('glInfo').textContent = 'WebGL2: OK (instancing)';
+    }catch(e){
+      console.error(e);
+      $('glInfo').textContent='WebGL2: xato '+e.message;
+    }
+  }
+
+  function drawGL(t){
+    if(!gl) return;
+    gl.bindVertexArray(vao);
+    gl.useProgram(prog);
+    gl.uniform1f(timeLoc, t*0.001);
+    gl.uniform1f(countLoc, gpuCount);
+    gl.uniform2f(resLoc, W, H);
+    gl.drawArraysInstanced(gl.POINTS, 0, 1, gpuCount);
+    gl.bindVertexArray(null);
+  }
+
+  // ====== CPU: Multi-worker Mandelbrot tiles (continuous) ======
+  const cpuCtx = cpuCanvas.getContext('2d');
+  let tileW = 128, tileH = 128; // smaller tiles -> more work
+  let workers=[], jobsPending=0, iterPerPix=+$('cpuIter').value;
+  let tiles=[];
+
+  function setupTiles(){
+    tiles = [];
+    const cols = Math.ceil(cpuCanvas.width / tileW);
+    const rows = Math.ceil(cpuCanvas.height / tileH);
+    for(let y=0;y<rows;y++) for(let x=0;x<cols;x++){
+      const w = Math.min(tileW, cpuCanvas.width - x*tileW);
+      const h = Math.min(tileH, cpuCanvas.height - y*tileH);
+      tiles.push({x:x*tileW,y:y*tileH,w,h});
+    }
+  }
+
+  function createWorker(){
+    const workerSrc = `self.onmessage = function(e){
+      const {w,h,iter,offx,offy,scale} = e.data;
+      const buf = new Uint8ClampedArray(w*h*4);
+      for(let j=0;j<h;j++){
+        for(let i=0;i<w;i++){
+          let x0 = (i+offx - w*0.5)*scale - 0.5;
+          let y0 = (j+offy - h*0.5)*scale;
+          let x=0,y=0, k=0;
+          while(x*x+y*y<=4.0 && k<iter){ let xt=x*x-y*y + x0; y=2.0*x*y + y0; x=xt; k++; }
+          const p=(j*w+i)*4; const v = k===iter?0:Math.floor(255*k/iter);
+          buf[p]=v; buf[p+1]=255-v; buf[p+2]=(v*3)&255; buf[p+3]=255;
+        }
+      }
+      // send back buffer
+      self.postMessage({w,h,buf}, [buf.buffer]);
+    };`;
+    const blob = new Blob([workerSrc], {type:'application/javascript'});
+    return new Worker(URL.createObjectURL(blob));
+  }
+
+  function startCPU(){
+    stopCPU();
+    setupTiles();
+    const n = Math.max(1, Math.min(32, +$('cpuWorkers').value));
+    iterPerPix = +$('cpuIter').value;
+    jobsPending = 0;
+    for(let i=0;i<n;i++){
+      const wk = createWorker();
+      wk.onmessage = (e)=>{
+        const {w,h,buf} = e.data;
+        const job = wk.__job;
+        if(job){
+          const img = new ImageData(new Uint8ClampedArray(buf), w, h);
+          cpuCtx.putImageData(img, job.x, job.y);
+        }
+        jobsPending = Math.max(0, jobsPending-1);
+        // continuous: re-enqueue more jobs; if tiles empty, refill
+        dispatchJob(wk);
+      };
+      workers.push(wk);
+    }
+    for(const wk of workers) dispatchJob(wk);
+    $('cpuInfo').textContent = `CPU: ${workers.length} worker(s) @ ${fmt(iterPerPix)} iter/pix`;
+  }
+
+  function stopCPU(){ for(const wk of workers){ try{ wk.terminate(); }catch(e){} } workers.length=0; }
+
+  function dispatchJob(wk){
+    let job = tiles.pop();
+    if(!job){
+      // refill tiles to make continuous load
+      setupTiles();
+      job = tiles.pop();
+      if(!job) return;
+    }
+    wk.__job = job;
+    jobsPending++;
+    wk.postMessage({w:job.w,h:job.h, iter:iterPerPix, offx:job.x, offy:job.y, scale:4/Math.min(cpuCanvas.width, cpuCanvas.height)});
+  }
+
+  // ====== Main Loop ======
+  function loop(t){
+    if(!running) return;
+    const now = t; const dt = Math.max(1, now-last); last=now;
+    fps = Math.round(1000/dt);
+    $('fps').textContent = fps;
+
+    if(gl){ gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT); drawGL(t); }
+
+    angle += dt*0.001;
+    $('timer').textContent = 'FPS: '+fps+' | jobsPending: '+jobsPending;
+
+    requestAnimationFrame(loop);
+  }
+
+  function start(){
+    if(running) return;
+    running = true; last=performance.now();
+    // ensure sizes updated
+    resize();
+    startCPU();
+    requestAnimationFrame(loop);
+  }
+  function stop(){ running=false; stopCPU(); }
+
+  // init
+  initGL();
+  setMax();
+  // start automatically after small delay so UI updates first
+  setTimeout(()=>{ try{ start(); }catch(e){ console.error(e); } }, 250);
+  $('gpuCountLabel').textContent = fmt(gpuCount);
+
+})();
+</script>
+</body>
+</html>
